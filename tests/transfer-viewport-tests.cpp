@@ -463,6 +463,167 @@ namespace
         Check(g_hostScrollStates.empty() && g_circles.empty(), "no stale host or row state");
     }
 
+    void CheckInnerBorderRendering()
+    {
+        g_settings = ModSettings{};
+        auto &border = g_settings.innerCircleBorder;
+        Check(border.style == InnerCircleBorderStyle::Off && border.segments == 5 &&
+              border.gap == 14 && border.spacing == 6 && border.rotationPeriod == 12 &&
+              border.thickness == 2 && border.opacity == 70, "inner border defaults");
+        g_settings.customizationEnabled = true;
+        ThemePalette theme{};
+        theme.accent = RGB(255, 0, 0);
+
+        for (UINT dpi : {96U, 144U})
+        {
+            auto bounds = GetEmbeddedCircleBounds(dpi);
+            float scale = dpi / 96.0f;
+            float radius = bounds.Width / 2.0f - ScaleForDpi(kCircleStrokeWidth, dpi) -
+                           (border.spacing + border.thickness / 2.0f) * scale;
+            int centerX = static_cast<int>(bounds.X + bounds.Width / 2);
+            int centerY = static_cast<int>(bounds.Y + bounds.Height / 2);
+            int top = static_cast<int>(bounds.Y + bounds.Height / 2 - radius);
+            int right = static_cast<int>(bounds.X + bounds.Width / 2 + radius);
+
+            auto render = [&](InnerCircleBorderStyle style, float angle)
+            {
+                border.style = style;
+                Gdiplus::Bitmap canvas(260, 220, PixelFormat32bppARGB);
+                {
+                    Gdiplus::Graphics graphics(&canvas);
+                    graphics.Clear(Gdiplus::Color::Transparent);
+                    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    DrawEmbeddedProgressCircle(graphics, dpi, 57, theme, ActiveTypography(),
+                                               false, false, angle);
+                }
+                Gdiplus::Color topPixel, rightPixel, mainRingPixel;
+                canvas.GetPixel(centerX, top, &topPixel);
+                canvas.GetPixel(right, centerY, &rightPixel);
+                canvas.GetPixel(centerX, static_cast<int>(bounds.Y + 2 * scale), &mainRingPixel);
+                Check(mainRingPixel.GetA() == 255, "main ring stays opaque with every border style");
+                return std::pair{topPixel.GetA(), rightPixel.GetA()};
+            };
+
+            Check(render(InnerCircleBorderStyle::Off, 0) == std::pair<BYTE, BYTE>{0, 0},
+                  "default leaves inner ring area transparent");
+            auto solid = render(InnerCircleBorderStyle::Solid, 0);
+            Check(solid.first >= 100 && solid.first <= 179 && solid.second >= 100,
+                  "solid ring uses configured opacity on the expected DPI-scaled radius");
+            auto dashed = render(InnerCircleBorderStyle::Dashed, 0);
+            Check(dashed.first == 0 && dashed.second >= 100, "flat dashed arcs leave a gap");
+            auto rotated = render(InnerCircleBorderStyle::AnimatedDashed, 18);
+            Check(rotated.first >= 100 && rotated.second == 0,
+                  "positive rotation moves the preceding gap clockwise");
+            g_settings.typography.circlePercentSize = 56;
+            Check(render(InnerCircleBorderStyle::Solid, 0).first == 0,
+                  "border yields to oversized percentage text");
+            g_settings.typography.circlePercentSize = TypographyConfig{}.circlePercentSize;
+        }
+
+        Check(std::abs(InnerCircleArcSweep(45, 14, 5, 1) -
+                       InnerCircleArcSweep(67.5f, 21, 5, 1.5f)) < 0.001f,
+              "proportional DPI scaling preserves the gap angle");
+        float clamped = InnerCircleArcSweep(10, 30, 8, 1);
+        Check(clamped > 0.0f && clamped < 45.0f, "large gaps retain a positive segment sweep");
+        g_settings = ModSettings{};
+    }
+
+    void CheckInnerBorderAnimation(bool glass)
+    {
+        InnerCircleAnimation clock{};
+        clock.SetRunning(true, 10000);
+        clock.SetRunning(false, 13000);
+        Check(clock.AngleAt(19000, 12000) == 90.0f, "inactive elapsed time is excluded");
+        clock.SetRunning(true, 19000);
+        Check(clock.AngleAt(19000, 12000) == 90.0f &&
+              clock.AngleAt(22000, 12000) == 180.0f &&
+              clock.AngleAt(28000, 12000) == 0.0f, "resume preserves phase and period");
+
+        HWND host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
+            WS_OVERLAPPEDWINDOW, GetSystemMetrics(SM_XVIRTUALSCREEN) +
+                GetSystemMetrics(SM_CXVIRTUALSCREEN) + 2000, 20, 570, 380,
+            nullptr, nullptr, g_circleClassInstance, nullptr);
+        Check(host != nullptr, "create isolated border animation host");
+        ShowWindow(host, SW_SHOWNOACTIVATE);
+        g_settings.customizationEnabled = true;
+        g_settings.preset = glass ? L"glass" : L"blueDark";
+        AddRow(host, 2000);
+        AddRow(host, 2001);
+        auto &first = g_circles[0];
+        auto &second = g_circles[1];
+        auto &border = g_settings.innerCircleBorder;
+        for (auto mode : {InnerCircleBorderStyle::Off, InnerCircleBorderStyle::Solid,
+                          InnerCircleBorderStyle::Dashed})
+        {
+            border.style = mode;
+            PositionProgressCirclesForHost(host, L"test-static-border");
+            Check(!first.innerCircleAnimation.running && !second.innerCircleAnimation.running &&
+                  !KillTimer(first.infoWindow, kInnerCircleAnimationTimer),
+                  "static border modes never create a timer");
+        }
+        border.style = InnerCircleBorderStyle::AnimatedDashed;
+        PositionProgressCirclesForHost(host, L"test-animated-border");
+        Check(first.innerCircleAnimation.running && second.innerCircleAnimation.running,
+              "visible concurrent rows have independent clocks");
+        UINT dpi = GetDpiForWindow(host);
+        RECT ring = GetEmbeddedCirclePaintBounds(dpi);
+        Check(EqualRect(&ring, &first.innerCircleAnimation.visibleBounds) &&
+              IsEmbeddedCircleOnlyPaint(ring, dpi),
+              "rotation uses the target circle rectangle and the circle-only paint path");
+
+        SetTilePausedPresentationState(first.tile, true);
+        Check(!first.innerCircleAnimation.running && second.innerCircleAnimation.running,
+              "pausing one row leaves the other rotating");
+        ULONGLONG pausedElapsed = first.innerCircleAnimation.elapsed;
+        SendMessageW(first.infoWindow, WM_TIMER, kInnerCircleAnimationTimer, 0);
+        Check(!first.innerCircleAnimation.running &&
+              first.innerCircleAnimation.elapsed == pausedElapsed, "queued tick cannot restart pause");
+        SetTilePausedPresentationState(first.tile, false);
+        Check(first.innerCircleAnimation.running &&
+              first.innerCircleAnimation.elapsed == pausedElapsed, "resume retains accumulated time");
+
+        auto viewport = ReadHostScrollState(host);
+        Check(viewport.scrollBar &&
+              RouteTransferScrollMessage(host, WM_VSCROLL, SB_BOTTOM,
+                  reinterpret_cast<LPARAM>(viewport.scrollBar)), "scroll the ring out of view");
+        Check(!first.innerCircleAnimation.running && second.innerCircleAnimation.running,
+              "a fully clipped ring suspends even when its row remains partially visible");
+        RouteTransferScrollMessage(host, WM_VSCROLL, SB_TOP,
+            reinterpret_cast<LPARAM>(viewport.scrollBar));
+        Check(first.innerCircleAnimation.running, "scrolling back resumes rotation");
+
+        ShowWindow(host, SW_HIDE);
+        SendMessageW(first.infoWindow, WM_TIMER, kInnerCircleAnimationTimer, 0);
+        SendMessageW(second.infoWindow, WM_TIMER, kInnerCircleAnimationTimer, 0);
+        ULONGLONG hiddenElapsed = first.innerCircleAnimation.elapsed;
+        Check(!first.innerCircleAnimation.running && !second.innerCircleAnimation.running,
+              "a hidden host stops both clocks");
+        ShowWindow(host, SW_SHOWNOACTIVATE);
+        PositionProgressCirclesForHost(host, L"test-restore-border");
+        Check(first.innerCircleAnimation.running && second.innerCircleAnimation.running &&
+              first.innerCircleAnimation.elapsed == hiddenElapsed,
+              "visible host resumes existing phases");
+
+        first.progressPercent = 100;
+        SendMessageW(first.infoWindow, kCurrentFileAnimationMessage, 0, 0);
+        Check(!first.innerCircleAnimation.running && second.innerCircleAnimation.running &&
+              !KillTimer(first.infoWindow, kInnerCircleAnimationTimer), "completed row releases its timer");
+        HideCustomPresentationForHost(host);
+        Check(!second.innerCircleAnimation.running &&
+              !KillTimer(second.infoWindow, kInnerCircleAnimationTimer), "native fallback suspends and kills timer");
+
+        for (OperationTileElement *tile : {first.tile, second.tile})
+        {
+            RemoveTransferSummary(tile);
+            DestroyProgressCircle(tile);
+        }
+        Check(g_circles.empty(), "border state is released with the transfer windows");
+        DestroyWindow(host);
+        ForgetHostTransferViewport(host);
+        ForgetHostNativeGeometry(host);
+        g_settings = ModSettings{};
+    }
+
     bool clampNativeGeometry = false;
     int nativeGeometryClamps = 0;
     constexpr UINT kTestSettleGeometry = WM_APP + 0x400;
@@ -660,6 +821,9 @@ int main()
     CheckHost(true, 200);
     CheckIndependentHostsAndCompletion();
     CheckNativeGeometryRewrite();
+    CheckInnerBorderRendering();
+    CheckInnerBorderAnimation(false);
+    CheckInnerBorderAnimation(true);
     ShutdownProgressCircleUi();
     ShutdownDwmApi();
     ShutdownCommonControlsSubclassApi();
