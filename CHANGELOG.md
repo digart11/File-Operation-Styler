@@ -1,5 +1,18 @@
 # File Operation Styler changelog
 
+## 1.5.0
+
+- Added an optional inner circular border with Solid, Dashed, and Animated dashed styles.
+- Added customizable segment count, gap, spacing, thickness, opacity, and rotation period.
+- Added independent animation for simultaneous file operations.
+- Animation pauses automatically when an operation is paused, completed, or hidden.
+- Added DPI-aware inner border rendering with automatic clearance for percentage text.
+- Added a verified alternative destructor hook for affected Windows 11 LTSC 24H2 Shell32 builds.
+- Preserved the existing destructor hook on supported Windows builds.
+- Expanded automated regression coverage for rendering, DPI scaling, animation lifecycle, and resource cleanup.
+
+The LTSC compatibility fallback passed simulated runtime testing. Confirmation on the affected LTSC installation remains pending.
+
 ## 1.4.0
 
 - Added experimental support for third-party file managers using compatible native Windows file-operation dialogs.
