@@ -2,7 +2,7 @@
 // @id              file-operation-styler
 // @name            File Operation Styler
 // @description     Portable custom presentation for native Explorer file operations with a skin-safe unified presentation.
-// @version         1.4.0
+// @version         1.5.0
 // @author          digART
 // @github          https://github.com/digart11
 // @license         GPL-3.0
@@ -239,6 +239,7 @@ File Operation Styler has been tested on Windows 11 25H2 and 26H2 x64, including
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
+#include <psapi.h>
 #include <shlwapi.h>
 #include <windows.h>
 
@@ -249,6 +250,7 @@ File Operation Styler has been tested on Windows 11 25H2 and 26H2 x64, including
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <cwchar>
 #include <limits>
 #include <mutex>
@@ -658,6 +660,11 @@ namespace
     using OperationTileElement_Destructor_t = void(__cdecl *)(
         OperationTileElement *thisPtr);
     OperationTileElement_Destructor_t OperationTileElement_Destructor_Original;
+
+    using OperationTileElement_DeletingDestructor_t = void *(__cdecl *)(
+        OperationTileElement *thisPtr, unsigned int flags);
+    OperationTileElement_DeletingDestructor_t
+        OperationTileElement_DeletingDestructor_Original;
 
     using COperationStatusTile_UpdateRemainingItemsAndSize_t =
         HRESULT(__cdecl *)(COperationStatusTile *thisPtr,
@@ -12739,13 +12746,25 @@ namespace
         return result;
     }
 
+    void CleanupOperationTile(OperationTileElement *tile)
+    {
+        CancelDeferredDisplaySnapshotsForTile(tile);
+        RemoveTransferSummary(tile);
+        DestroyProgressCircle(tile);
+    }
+
     void __cdecl OperationTileElement_Destructor_Hook(
         OperationTileElement *thisPtr)
     {
-        CancelDeferredDisplaySnapshotsForTile(thisPtr);
-        RemoveTransferSummary(thisPtr);
-        DestroyProgressCircle(thisPtr);
+        CleanupOperationTile(thisPtr);
         OperationTileElement_Destructor_Original(thisPtr);
+    }
+
+    void *__cdecl OperationTileElement_DeletingDestructor_Hook(
+        OperationTileElement *thisPtr, unsigned int flags)
+    {
+        CleanupOperationTile(thisPtr);
+        return OperationTileElement_DeletingDestructor_Original(thisPtr, flags);
     }
 
     // Exact verified x64 ABI encoded by the Microsoft public symbol:
@@ -12867,6 +12886,7 @@ namespace
         OperationTileElement_GetProgressHWND_t getProgressHWND;
         OperationTileElement_OnPropertyChanged_t onPropertyChanged;
         OperationTileElement_Destructor_t operationTileDestructor;
+        OperationTileElement_DeletingDestructor_t operationTileDeletingDestructor;
         COperationStatusTile_UpdateRemainingItemsAndSize_t
             updateRemainingItemsAndSize;
         COperationDataProvider_WriteCurrentItem_t writeCurrentItem;
@@ -12894,6 +12914,80 @@ namespace
             g_ownedDui70Module = nullptr;
         }
     }
+    bool HasShellCodeViewId(HMODULE module, const GUID &guid)
+    {
+        MODULEINFO info{};
+        if (!K32GetModuleInformation(GetCurrentProcess(), module, &info,
+                                     sizeof(info)) ||
+            !info.lpBaseOfDll || info.SizeOfImage < sizeof(IMAGE_DOS_HEADER))
+        {
+            return false;
+        }
+
+        auto *image = static_cast<const BYTE *>(info.lpBaseOfDll);
+        auto inImage = [&info](size_t offset, size_t length)
+        {
+            return offset <= info.SizeOfImage &&
+                   length <= info.SizeOfImage - offset;
+        };
+
+        auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(image);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+            !inImage(dos->e_lfanew, sizeof(IMAGE_NT_HEADERS64)))
+        {
+            return false;
+        }
+        IMAGE_NT_HEADERS64 nt{};
+        std::memcpy(&nt, image + dos->e_lfanew, sizeof(nt));
+        if (nt.Signature != IMAGE_NT_SIGNATURE ||
+            nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            nt.FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
+            nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+            nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG)
+        {
+            return false;
+        }
+
+        const auto &directory =
+            nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+        if (!directory.VirtualAddress ||
+            !inImage(directory.VirtualAddress, directory.Size) ||
+            directory.Size % sizeof(IMAGE_DEBUG_DIRECTORY) != 0)
+        {
+            return false;
+        }
+
+        struct CodeViewRecord
+        {
+            char signature[4];
+            GUID guid;
+            DWORD age;
+        };
+        static_assert(sizeof(CodeViewRecord) == 24);
+        for (size_t offset = 0; offset < directory.Size;
+             offset += sizeof(IMAGE_DEBUG_DIRECTORY))
+        {
+            IMAGE_DEBUG_DIRECTORY entry{};
+            std::memcpy(&entry, image + directory.VirtualAddress + offset,
+                        sizeof(entry));
+            if (entry.Type == IMAGE_DEBUG_TYPE_CODEVIEW &&
+                entry.AddressOfRawData &&
+                entry.SizeOfData >= sizeof(CodeViewRecord) &&
+                inImage(entry.AddressOfRawData, entry.SizeOfData))
+            {
+                CodeViewRecord record{};
+                std::memcpy(&record, image + entry.AddressOfRawData,
+                            sizeof(record));
+                if (std::memcmp(record.signature, "RSDS", 4) == 0 &&
+                    IsEqualGUID(record.guid, guid) && record.age == 1)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     bool ResolveSkinTargets(SkinTargets *targets)
     {
         HMODULE dui70 = GetModuleHandleW(L"dui70.dll");
@@ -12994,6 +13088,18 @@ namespace
             return false;
         }
 
+        // Only these analyzed x64 images may use the deleting-destructor ABI.
+        constexpr GUID ltscShellPdb{0x4B8D8830, 0x2375, 0xB713,
+                                   {0xCA, 0x86, 0xE9, 0x9F, 0xD3, 0xC7, 0xA0, 0x3D}};
+        bool allowDeletingDestructor = HasShellCodeViewId(shell32, ltscShellPdb);
+#ifdef FOS_DEV_FORCE_DELETING_DESTRUCTOR
+        // Local diagnostic build for the verified 10.0.26100.9549 image.
+        constexpr GUID developmentShellPdb{0x617696AE, 0x77CA, 0x0846,
+                                          {0x74, 0x3E, 0x0C, 0x34, 0x54, 0xE1, 0x7C, 0x05}};
+        bool forceDeletingDestructor = HasShellCodeViewId(shell32, developmentShellPdb);
+        allowDeletingDestructor |= forceDeletingDestructor;
+#endif
+
         WindhawkUtils::SYMBOL_HOOK shell32DllHooks[] = {
             {
                 {LR"(private: long __cdecl COperationStatusTile::_CreateTileElement(unsigned long,unsigned long,class DirectUI::Element *))"},
@@ -13023,7 +13129,7 @@ namespace
                 {LR"(public: virtual __cdecl OperationTileElement::~OperationTileElement(void))"},
                 &targets->operationTileDestructor,
                 nullptr,
-                false,
+                allowDeletingDestructor,
             },
             {
                 {LR"(private: void __cdecl COperationStatusTile::_RefreshDisplayProgress(unsigned __int64,unsigned __int64))"},
@@ -13074,7 +13180,7 @@ namespace
                                         ARRAYSIZE(shell32DllHooks)) ||
             !targets->createTileElement || !targets->progressPositionProp ||
             !targets->getProgressHWND || !targets->onPropertyChanged ||
-            !targets->operationTileDestructor ||
+            (!targets->operationTileDestructor && !allowDeletingDestructor) ||
             !targets->writeCurrentItem ||
             !targets->writeProgressValues ||
             !targets->refreshDisplayProgress ||
@@ -13090,6 +13196,35 @@ namespace
                    reinterpret_cast<void *>(targets->onPropertyChanged),
                    reinterpret_cast<void *>(targets->operationTileDestructor));
             return false;
+        }
+
+#ifdef FOS_DEV_FORCE_DELETING_DESTRUCTOR
+        if (forceDeletingDestructor)
+        {
+            Wh_Log(L"Development simulation: ignoring the ordinary tile destructor");
+            targets->operationTileDestructor = nullptr;
+        }
+#endif
+        if (!targets->operationTileDestructor)
+        {
+            // The verified x64 LTSC image uses this exact public in the tile
+            // vtable. It calls the DirectUI base destructor on the same this
+            // pointer, uses flags bit 0 for deallocation, and returns this.
+            const WindhawkUtils::SYMBOL_HOOK deletingDestructor{
+                {LR"(??_GOperationTileElement@@UEAAPEAXI@Z)"},
+                &targets->operationTileDeletingDestructor,
+                nullptr,
+                false,
+            };
+            const WH_HOOK_SYMBOLS_OPTIONS options{
+                sizeof(WH_HOOK_SYMBOLS_OPTIONS), nullptr, TRUE, nullptr};
+            if (!WindhawkUtils::HookSymbols(shell32, &deletingDestructor, 1,
+                                            &options) ||
+                !targets->operationTileDeletingDestructor)
+            {
+                Wh_Log(L"Skin setup failed: verified tile deleting destructor unresolved");
+                return false;
+            }
         }
 
         return true;
@@ -13137,14 +13272,30 @@ namespace
             return false;
         }
 
-        if (!WindhawkUtils::SetFunctionHook(
-                targets.operationTileDestructor,
-                OperationTileElement_Destructor_Hook,
-                &OperationTileElement_Destructor_Original))
+        if (targets.operationTileDestructor)
         {
-            Wh_Log(L"Skin setup failed: unable to hook "
-                   L"shell32!OperationTileElement destructor");
-            return false;
+            if (!WindhawkUtils::SetFunctionHook(
+                    targets.operationTileDestructor,
+                    OperationTileElement_Destructor_Hook,
+                    &OperationTileElement_Destructor_Original))
+            {
+                Wh_Log(L"Skin setup failed: unable to hook "
+                       L"shell32!OperationTileElement destructor");
+                return false;
+            }
+        }
+        else
+        {
+            if (!WindhawkUtils::SetFunctionHook(
+                    targets.operationTileDeletingDestructor,
+                    OperationTileElement_DeletingDestructor_Hook,
+                    &OperationTileElement_DeletingDestructor_Original))
+            {
+                Wh_Log(L"Skin setup failed: unable to hook "
+                       L"shell32!OperationTileElement deleting destructor");
+                return false;
+            }
+            Wh_Log(L"Using the verified OperationTileElement deleting destructor");
         }
 
         if (!WindhawkUtils::SetFunctionHook(
