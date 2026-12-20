@@ -8,7 +8,7 @@
 // @license         GPL-3.0
 // @include         explorer.exe
 // @architecture    x86-64
-// @compilerOptions -lcomctl32 -lgdi32 -lgdiplus -lshlwapi -ladvapi32 -luxtheme
+// @compilerOptions -lcomctl32 -lgdi32 -lgdiplus -lshlwapi -ladvapi32 -luxtheme -lruntimeobject -loleaut32 -lole32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -172,11 +172,16 @@ Settings changes apply to new file operation windows. Operations already in prog
     - system: Windows / System
     - glass: Frosted Glass
 
+  - followAccent: false
+    $name: Follow Windows accent color
+    $description: Leave Colors > Accent blank to use the Windows accent for progress, links and graphs.
   - glassEffect: acrylic
     $name: Frosted Glass style
     $description: Choose the glass effect used by the Frosted Glass theme.
     $options:
     - acrylic: Windows Acrylic
+    - mica: Mica
+    - micaAlt: Mica Alt
     - blur: Custom Blur
     #! $showIf: {preset: glass}
 
@@ -327,6 +332,7 @@ Settings changes apply to new file operation windows. Operations already in prog
 // windows owned by this mod. Native DirectUI controls stay alive underneath.
 
 #include <windhawk_utils.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -1239,6 +1245,11 @@ namespace
 
     struct ModSettings
     {
+        bool followAccent = false;
+        bool overrideBackground = false;
+        bool overridePrimary = false;
+        bool overrideSecondary = false;
+        bool overrideTrack = false;
         bool customizationEnabled = false;
         bool hideSmallControlButtons = false;
         bool hideTitleBarPercentage = false;
@@ -1269,6 +1280,12 @@ namespace
     {
         return g_settings.customizationEnabled &&
                g_settings.preset == L"glass";
+    }
+
+    bool IsMica()
+    {
+        return IsGlassTheme() && (g_settings.glassEffect == L"mica" ||
+                                  g_settings.glassEffect == L"micaAlt");
     }
 
     bool UseGlassFooter()
@@ -1554,6 +1571,26 @@ namespace
         return true;
     }
 
+    COLORREF ReadWindowsAccent()
+    {
+        HIGHCONTRASTW hc{sizeof(hc)};
+        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+            (hc.dwFlags & HCF_HIGHCONTRASTON))
+            return GetSysColor(COLOR_HIGHLIGHT);
+        try
+        {
+            using namespace winrt::Windows::UI::ViewManagement;
+            auto color = UISettings().GetColorValue(UIColorType::Accent);
+            return RGB(color.R, color.G, color.B);
+        }
+        catch (...)
+        {
+            return GetSysColor(COLOR_HIGHLIGHT);
+        }
+    }
+
+    thread_local COLORREF cachedAccent = CLR_INVALID;
+
     ThemePalette GetDrawingTheme(HWND)
     {
         // 0.12 skin boundary:
@@ -1561,15 +1598,34 @@ namespace
         // GDI+/HWND presentation surfaces. We intentionally do not skin the
         // native DirectUI operation tree, so the same palette code is portable
         // across machines whose Explorer backing surfaces differ.
-        if (g_settings.applyNativeColors)
+        auto theme = g_settings.applyNativeColors ? g_settings.theme : MakeSystemTheme();
+        if (IsMica())
         {
-            return g_settings.theme;
+            auto system = MakeSystemTheme();
+            if (!g_settings.overrideBackground)
+            {
+                theme.background = system.background;
+                theme.graphSurface = system.graphSurface;
+            }
+            if (!g_settings.overridePrimary)
+                theme.primaryText = theme.actionText = system.primaryText;
+            if (!g_settings.overrideSecondary)
+                theme.secondaryText = system.secondaryText;
+            if (!g_settings.overrideTrack)
+            {
+                theme.inactive = system.inactive;
+                theme.graphGrid = system.graphGrid;
+                theme.actionBorder = system.actionBorder;
+            }
+            theme.actionSurface = system.actionSurface;
         }
-
-        // Customization-off is system-derived, but never sampled from an
-        // undocumented DirectUI-owned pixel. This keeps one deterministic
-        // palette on machines whose native backing surfaces differ.
-        return MakeSystemTheme();
+        if (g_settings.followAccent)
+        {
+            if (cachedAccent == CLR_INVALID)
+                cachedAccent = ReadWindowsAccent();
+            theme.accent = theme.graphLine = theme.graphFill = cachedAccent;
+        }
+        return theme;
     }
 
     bool ShouldApplyNativeColorOverrides()
@@ -1614,7 +1670,7 @@ namespace
             GetStringSettingValue(
                 L"customization.glassEffect");
 
-        if (g_settings.glassEffect != L"blur" &&
+        if (!IsMica() && g_settings.glassEffect != L"blur" &&
             g_settings.glassEffect != L"acrylic")
         {
             g_settings.glassEffect = L"acrylic";
@@ -1730,6 +1786,12 @@ namespace
             g_settings.theme.actionBorder = g_settings.theme.inactive;
         }
 
+        g_settings.followAccent = g_settings.customizationEnabled && !customAccent &&
+            Wh_GetIntSetting(L"customization.followAccent") != 0;
+        g_settings.overrideBackground = customBackground;
+        g_settings.overridePrimary = customPrimary;
+        g_settings.overrideSecondary = customSecondary;
+        g_settings.overrideTrack = customInactive;
         g_settings.applyNativeColors =
             g_settings.customizationEnabled &&
             (g_settings.preset != L"system" || anyColorOverride);
@@ -2224,9 +2286,11 @@ namespace
 
         // Acrylic is the compatibility path. Keep this sequence equivalent
         // to the proven 1.1 implementation and do not touch ACCENT_POLICY.
-        if (g_settings.glassEffect == L"acrylic")
+        if (IsMica() || g_settings.glassEffect == L"acrylic")
         {
-            int backdropType = kDwmsbtTransientWindow;
+            constexpr int kMainWindow = 2, kTabbedWindow = 4;
+            int backdropType = !IsMica() ? kDwmsbtTransientWindow :
+                (g_settings.glassEffect == L"micaAlt" ? kTabbedWindow : kMainWindow);
 
             HRESULT backdropResult =
                 setAttribute(
@@ -2238,7 +2302,7 @@ namespace
             if (FAILED(backdropResult))
             {
                 Wh_Log(
-                    L"Glass: Acrylic SYSTEMBACKDROP_TYPE failed "
+                    L"Glass: SYSTEMBACKDROP_TYPE failed "
                     L"result=0x%08X hwnd=%p",
                     static_cast<unsigned int>(backdropResult),
                     reinterpret_cast<void *>(hostWindow));
@@ -2257,9 +2321,9 @@ namespace
             }
 
             Wh_Log(
-                L"Glass: applied effect=acrylic tint=#%02X%02X%02X "
+                L"Glass: applied effect=%s tint=#%02X%02X%02X "
                 L"strength=%d hwnd=%p",
-                GetRValue(g_settings.glassTint),
+                g_settings.glassEffect.c_str(), GetRValue(g_settings.glassTint),
                 GetGValue(g_settings.glassTint),
                 GetBValue(g_settings.glassTint),
                 g_settings.glassStrength,
@@ -2324,13 +2388,14 @@ namespace
             return;
         }
 
-        BOOL darkMode = IsDarkColor(kBackgroundColor) ? TRUE : FALSE;
+        auto palette = GetDrawingTheme(hostWindow);
+        BOOL darkMode = IsMica() ? IsWindowsAppsDarkMode() : IsDarkColor(kBackgroundColor);
         // Suppress only Glass's native caption fill so DWM's Acrylic shows
         // through behind the native caption text and buttons.
         COLORREF captionColor =
             IsGlassTheme() ? kDwmColorNone : kBackgroundColor;
-        COLORREF textColor = kPrimaryTextColor;
-        COLORREF borderColor = kInactiveRingColor;
+        COLORREF textColor = palette.primaryText;
+        COLORREF borderColor = palette.inactive;
 
         setAttribute(
             hostWindow,
@@ -4488,7 +4553,8 @@ namespace
             255, GetRValue(theme.primaryText), GetGValue(theme.primaryText),
             GetBValue(theme.primaryText)));
         COLORREF infoSecondaryText =
-            IsGlassTheme() ? RGB(184, 202, 218) : theme.secondaryText;
+            IsGlassTheme() && !IsMica() && !g_settings.overrideSecondary
+                ? RGB(184, 202, 218) : theme.secondaryText;
 
         Gdiplus::SolidBrush secondaryBrush(Gdiplus::Color(
             255, GetRValue(infoSecondaryText),
@@ -6427,7 +6493,8 @@ namespace
                 : &footerFallback;
 
         COLORREF footerSecondaryText =
-            IsGlassTheme() ? RGB(184, 202, 218) : theme.secondaryText;
+            IsGlassTheme() && !IsMica() && !g_settings.overrideSecondary
+                ? RGB(184, 202, 218) : theme.secondaryText;
 
         Gdiplus::SolidBrush secondaryBrush(Gdiplus::Color(
             255, GetRValue(footerSecondaryText),
@@ -8945,6 +9012,19 @@ namespace
             return 0;
         }
         LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+        if ((IsMica() || g_settings.followAccent) &&
+            (message == WM_SETTINGCHANGE || message == WM_THEMECHANGED ||
+             message == WM_DWMCOLORIZATIONCOLORCHANGED || message == WM_SYSCOLORCHANGE) &&
+            !g_unloading.load() && IsWindow(window))
+        {
+            cachedAccent = CLR_INVALID;
+            if (!IsHostInSpecialOperationState(window))
+            {
+                if (IsMica())
+                    ApplyHostThemeColors(window);
+                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
+            }
+        }
         if (message == WM_NCACTIVATE && IsGlassTheme() &&
             !g_unloading.load(std::memory_order_acquire) &&
             IsWindow(window) && !IsIconic(window) &&
