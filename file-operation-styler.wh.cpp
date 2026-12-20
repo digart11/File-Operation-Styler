@@ -4377,6 +4377,38 @@ namespace
         }
     }
 
+    // Keep the ends of location names visible without splitting UTF-16 pairs.
+    template<typename Measure>
+    std::wstring FitLocation(std::wstring const &name, float limit, Measure measure)
+    {
+        if (name.empty() || measure(name) <= limit)
+            return name;
+        std::wstring best = L"\u2026";
+        if (measure(best) > limit)
+            return {};
+
+        size_t low = 0, high = name.size();
+        while (low + 1 < high)
+        {
+            size_t count = low + (high - low) / 2;
+            size_t left = (count + 1) / 2;
+            size_t right = name.size() - count / 2;
+            if (left && name[left - 1] >= 0xD800 && name[left - 1] <= 0xDBFF)
+                --left;
+            if (right < name.size() && name[right] >= 0xDC00 && name[right] <= 0xDFFF)
+                ++right;
+            auto candidate = name.substr(0, left) + L"\u2026" + name.substr(right);
+            if (measure(candidate) <= limit)
+            {
+                best = candidate;
+                low = count;
+            }
+            else
+                high = count;
+        }
+        return best;
+    }
+
     void DrawInfoPanelFrame(HWND infoWindow,
                             HDC deviceContext,
                             RECT const &clientRect,
@@ -4530,11 +4562,15 @@ namespace
             // and destination location fragments as link-like accent text.
             // They remain presentation-only here; native DirectUI owns the
             // operation and its semantic controls underneath.
+            RECT controls{};
+            GetInfoPanelPauseRect(infoWindow, &controls);
+            int textRight = IsRectEmpty(&controls) ? contentRight :
+                std::min<int>(contentRight, controls.left - ScaleForDpi(4, dpi));
             Gdiplus::RectF descriptionBounds(
                 static_cast<Gdiplus::REAL>(contentLeft),
                 static_cast<Gdiplus::REAL>(ScaleForDpi(10, dpi)),
                 static_cast<Gdiplus::REAL>(
-                    std::max(contentWidth - ScaleForDpi(84, dpi), 1)),
+                    std::max(textRight - contentLeft, 1)),
                 static_cast<Gdiplus::REAL>(ScaleForDpi(20, dpi)));
 
             bool hasStructuredDescription =
@@ -4596,6 +4632,35 @@ namespace
                     return measured.Width;
                 };
 
+                auto first = trimDescriptionSegment(snapshot.firstLocation);
+                auto second = trimDescriptionSegment(snapshot.secondLocation);
+                auto linkWidth = [&](std::wstring const &text)
+                {
+                    return text.empty() ? 0.0f :
+                        measureAdvance(text.c_str(), -1, selectedLinkFont);
+                };
+                float space = measureAdvance(L" ", 1, selectedFont);
+                int parts = int(!first.empty()) + int(!second.empty());
+                float budget = descriptionBounds.Width - ScaleForDpi(2, dpi);
+                for (auto part : {&snapshot.descriptionStart,
+                                  &snapshot.descriptionMiddle, &snapshot.descriptionEnd})
+                {
+                    auto text = trimDescriptionSegment(*part);
+                    if (!text.empty())
+                    {
+                        ++parts;
+                        budget -= measureAdvance(text.c_str(), -1, selectedFont);
+                    }
+                }
+                budget -= std::max(parts - 1, 0) * space;
+                float firstWidth = linkWidth(first);
+                float secondWidth = linkWidth(second);
+                if (firstWidth + secondWidth > budget)
+                {
+                    first = FitLocation(first, budget - std::min(secondWidth, budget / 2), linkWidth);
+                    second = FitLocation(second, budget - std::min(firstWidth, budget / 2), linkWidth);
+                }
+
                 auto drawDescriptionSegment =
                     [&](std::wstring const &rawSegment,
                         Gdiplus::Font *font,
@@ -4639,13 +4704,13 @@ namespace
                     snapshot.descriptionStart, selectedFont,
                     &secondaryBrush);
                 drawDescriptionSegment(
-                    snapshot.firstLocation, selectedLinkFont,
+                    first, selectedLinkFont,
                     &linkBrush);
                 drawDescriptionSegment(
                     snapshot.descriptionMiddle, selectedFont,
                     &secondaryBrush);
                 drawDescriptionSegment(
-                    snapshot.secondLocation, selectedLinkFont,
+                    second, selectedLinkFont,
                     &linkBrush);
                 drawDescriptionSegment(
                     snapshot.descriptionEnd, selectedFont,

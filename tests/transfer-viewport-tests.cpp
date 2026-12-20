@@ -811,6 +811,13 @@ namespace
 
 int main()
 {
+    auto width = [](std::wstring const &s) { return float(s.size()); };
+    if (FitLocation(L"home", 4, width) != L"home" ||
+        FitLocation(L"abcdef", 3, width) != L"a\u2026f" ||
+        FitLocation(L"\U0001F600abc\U0001F600", 2, width) != L"\u2026" ||
+        FitLocation(L"abcdef", 0, width) != L"" ||
+        FitLocation(L"\\\\NAS\\folder\\home", 9, width) != L"\\\\NA\u2026home")
+        return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Check(InitializeCommonControlsSubclassApi(), "initialize v6 subclass API");
     Check(InitializeProgressCircleUi(), "initialize custom window classes");
