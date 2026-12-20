@@ -17,7 +17,7 @@ $testFlags = @(
     '-Wno-cast-function-type-mismatch', '-static'
 )
 & $compiler @testFlags (Join-Path $PSScriptRoot 'transfer-viewport-tests.cpp') `
-    -o $testExe -lcomctl32 -lgdi32 -lgdiplus -lshlwapi -ladvapi32 -luxtheme
+    -o $testExe -lcomctl32 -lgdi32 -lgdiplus -lshlwapi -ladvapi32 -luxtheme -lruntimeobject -loleaut32 -lole32
 if ($LASTEXITCODE) { throw 'Viewport test compilation failed' }
 # First exercise the same production paths without an executable v6 manifest.
 & $testExe
@@ -34,7 +34,7 @@ if ($LASTEXITCODE) { throw 'Viewport test manifest embedding failed' }
 if ($LASTEXITCODE) { throw "Viewport tests failed: $LASTEXITCODE" }
 $compatExe = Join-Path $testOutput 'common-controls-v6-tests.exe'
 & $compiler @testFlags (Join-Path $PSScriptRoot 'common-controls-v6-tests.cpp') `
-    -o $compatExe -lcomctl32 -lgdi32 -lgdiplus -lshlwapi -ladvapi32 -luxtheme
+    -o $compatExe -lcomctl32 -lgdi32 -lgdiplus -lshlwapi -ladvapi32 -luxtheme -lruntimeobject -loleaut32 -lole32
 if ($LASTEXITCODE) { throw 'Common Controls compatibility test compilation failed' }
 & $compatExe
 if ($LASTEXITCODE) { throw "Common Controls compatibility tests failed: $LASTEXITCODE" }

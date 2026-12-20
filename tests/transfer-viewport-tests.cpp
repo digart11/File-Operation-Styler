@@ -811,6 +811,22 @@ namespace
 
 int main()
 {
+    g_settings.customizationEnabled = true;
+    g_settings.preset = L"glass";
+    g_settings.glassEffect = L"mica";
+    cachedAccent = RGB(12, 34, 56);
+    g_settings.followAccent = true;
+    auto colors = GetDrawingTheme(nullptr);
+    if (!IsMica() || colors.accent != cachedAccent || colors.graphLine != cachedAccent ||
+        colors.graphFill != cachedAccent || colors.background != MakeSystemTheme().background)
+        return 1;
+    g_settings.glassEffect = L"micaAlt";
+    if (!IsMica())
+        return 1;
+    g_settings = ModSettings{};
+    cachedAccent = CLR_INVALID;
+    if (IsMica())
+        return 1;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Check(InitializeCommonControlsSubclassApi(), "initialize v6 subclass API");
     Check(InitializeProgressCircleUi(), "initialize custom window classes");
