@@ -1,5 +1,14 @@
 # File Operation Styler changelog
 
+## 1.6.0
+
+- Added styling for supported Android and MTP copies in both directions. Portable transfers keep their appearance in the background and through normal completion.
+- Added optional Windows accent color synchronization. Manual accent colors take priority.
+- Added Mica and Mica Alt previews for Frosted Glass. Glass headers and footers now respect the selected secondary text color.
+- Improved the display of long filenames and locations, including network paths.
+- Improved scrolling and independent progress in stacked transfers. Windows handles conflicts and unsupported dialogs.
+- Improved compatibility with some older Windows 11 progress layouts and fixed a scaling issue in the animation tests.
+
 ## 1.5.0
 
 - Added an optional inner circular border with Solid, Dashed, and Animated dashed styles.

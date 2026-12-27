@@ -1,123 +1,59 @@
 # File Operation Styler
 
-A modern, customizable replacement for the standard Windows 11 file operation window.
-
-Redesigned copy, move, delete, and recycle dialogs with circular progress indicators, interactive controls, customizable themes, glass effects, and detailed transfer information — while preserving native Windows file operation behavior.
+Customize copy, move, delete and recycle dialogs in Windows 11. Windows handles the file operations, conflicts and errors.
 
 ![File Operation Styler](images/file-operation-styler.png)
 
-## What's new in 1.5.0
+## What's new in 1.6.0
 
-**New feature**
+**New features**
 
-- Customizable inner circle border with Solid, Dashed, and Animated styles.
-- Adjustable thickness, spacing, segment count, gap, opacity, and rotation speed.
-
-  Available under **Settings > Customization > Progress style > Inner circle border**.
+- Styled transfers to and from Android and compatible MTP devices.
+- Optional Windows accent color synchronization.
+- Mica and Mica Alt background effects.
 
 **Improvements**
 
-- Added a compatibility fallback for affected Windows 11 LTSC 24H2 builds.
-- Independent animation for simultaneous file operations.
-- Improved rendering and animation lifecycle testing.
+- Better handling of long filenames and folder locations.
+- Improved text readability and color customization.
+- More reliable stacked transfers and conflict dialogs.
+- Improved compatibility with older Windows 11 builds.
 
-See the [complete changelog](https://github.com/digart11/File-Operation-Styler/blob/master/CHANGELOG.md) for the full release history.
+[Full changelog](https://github.com/digart11/File-Operation-Styler/blob/master/CHANGELOG.md)
 
-### Interactive Controls
+## Interactive controls
 
-![File Operation Styler interactive controls](images/file-operation-styler-controls.png)
+Click the progress circle to pause or resume a supported operation. Expand **More details** to see the speed graph. Windows decides which transfers share a window. Stacked rows scroll when space runs out.
 
-Click the large progress circle to pause or resume an operation. Optional settings allow you to hide the smaller control buttons and title-bar percentage for a cleaner appearance.
+![Progress and transfer controls](images/file-operation-styler-controls.png)
 
-### Default vs File Operation Styler
+[Compare the default and styled dialogs](https://github.com/digart11/File-Operation-Styler/blob/master/images/file-operation-styler-compare.png)
 
-![Default vs File Operation Styler](images/file-operation-styler-compare.png)
+## Android and MTP
 
-### Themes
+Copy files to or from a compatible device in Explorer. Portable transfers show progress and Cancel. Pause, speed and time estimates are unavailable in this view.
 
-![File Operation Styler Themes](images/file-operation-styler-themes-1.2.png)
+![Portable transfer with example names](images/file-operation-styler-portable.png)
 
-## Features
+## Appearance
 
-- Modern copy, move, delete, and recycle operation dialogs
-- Circular overall progress indicator
-- Customizable inner circular border with optional animation
-- Individual current-file progress bar
-- Transferred size, remaining items, speed, and estimated time
-- Transfer speed graph in More Details view
-- Multiple simultaneous operations with automatic vertical scrolling
-- Interactive Pause / Resume control in the large progress circle
-- Optional small control buttons and title-bar percentage
-- Native Windows conflict and error dialogs
-- Built-in themes, including Frosted Glass
-- Windows Acrylic and Custom Blur glass effects
-- Custom colors, fonts, text sizes, and progress thickness
-- Experimental support for compatible third-party file managers
+Under **Customization**, enable **Follow Windows accent color** to match Windows. A manual **Colors > Accent** setting takes priority.
 
-## Customization
+For **Frosted Glass**, choose Windows Acrylic, Custom Blur, Mica or Mica Alt. The Mica options are previews and require Windows backdrop support.
 
-Choose one of the built-in themes or customize the appearance to match your desktop.
+![File Operation Styler themes](images/file-operation-styler-themes-1.2.png)
 
-Available customization options include:
+## Compatibility
 
-- Background and accent colors
-- Text colors, fonts, and sizes
-- Circular and horizontal progress thickness
-- Footer appearance
-- Glass effects, tint, and opacity
-- Inner circular border appearance and animation
+- Windows 11 x64. Support varies by Windows build and device. Some 23H2 and LTSC layouts may keep the native dialog.
+- For compatible third-party file managers, add `OneCommander.exe` or `FPilot.exe` under **Advanced > Custom process inclusion list** and restart the app. Support is experimental.
 
-### Inner circle border
+[GitHub](https://github.com/digart11/File-Operation-Styler) · [Report an issue](https://github.com/digart11/File-Operation-Styler/issues) · [GPL-3.0](https://github.com/digart11/File-Operation-Styler/blob/master/LICENSE)
 
-Available under **Customization > Progress style**.
+## Credits
 
-Choose from four border styles:
+Author — [digART](https://github.com/digart11)
 
-- **Off** — original progress circle appearance.
-- **Solid** — a continuous inner circular border.
-- **Dashed** — evenly spaced curved segments.
-- **Animated dashed** — smoothly rotating curved segments.
+Contributor — [steveji2021](https://github.com/steveji2021) · Mica, accent colors and path improvements
 
-Adjust the number of segments, gap between segments, distance from the main ring, thickness, opacity, and rotation period.
-
-Each active file operation has its own animation. Rotation pauses when the operation is paused or hidden and resumes from its previous position.
-
-The inner border is disabled by default.
-
-## Using another file manager?
-
-File Operation Styler works automatically with Windows Explorer and can also work with some third-party file managers that use compatible native Windows file operation dialogs.
-
-To enable experimental support:
-
-1. Open **File Operation Styler > Advanced** in Windhawk.
-2. Find **Custom process inclusion list**.
-3. Add your file manager's actual EXE filename, one per line.
-4. Save and completely restart the file manager.
-
-Tested examples:
-
-- **OneCommander** — `OneCommander.exe`
-- **File Pilot 0.8.5 standalone** — `FPilot.exe`
-
-Executable names and compatibility may vary by application and version.
-
-## Compatibility and notes
-
-File Operation Styler changes the presentation of native Windows file operations. It does not replace the Windows file transfer engine.
-
-Windows continues to handle copying, moving, deleting, conflicts, errors, pause, resume, and cancellation.
-
-Tested on Windows 11 25H2 and 26H2 x64, including build 26300.9818.
-
-Version 1.5.0 introduces a compatibility fallback for an affected Windows 11 LTSC 24H2 Shell32 build. The fallback has passed simulated runtime testing, but confirmation on the affected LTSC installation is still pending.
-
-The mod relies on private Windows Shell presentation interfaces, so compatibility may vary between Windows builds. Unsupported presentations fall back to the native Windows UI.
-
-Settings changes apply to new file operation windows. Operations already in progress may temporarily return to the native Windows presentation.
-
-## Project
-
-[GitHub repository](https://github.com/digart11/File-Operation-Styler) |
-[Report an issue](https://github.com/digart11/File-Operation-Styler/issues) |
-[Changelog](https://github.com/digart11/File-Operation-Styler/blob/master/CHANGELOG.md)
+Acknowledgments — [Rooock-roll](https://github.com/Rooock-roll) · Windows 11 23H2 compatibility research

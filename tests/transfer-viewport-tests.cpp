@@ -1,6 +1,17 @@
 // Standalone Win32 checks. WH_EDITING supplies inert Windhawk APIs; no hooks
 // are installed and no Explorer process or file operation is touched.
+#include <windows.h>
+
+// Only the animation fixture injects DPI. The original pass still uses the
+// actual window DPI. USER32 continues to supply real non-client dimensions.
+static UINT animationTestDpi;
+static UINT AnimationWindowDpi(HWND window)
+{
+    return animationTestDpi ? animationTestDpi : GetDpiForWindow(window);
+}
+#define GetDpiForWindow AnimationWindowDpi
 #include "../file-operation-styler.wh.cpp"
+#undef GetDpiForWindow
 #include <cstdio>
 #include <cstdlib>
 
@@ -62,7 +73,7 @@ namespace
 
     void CheckGeometry()
     {
-        for (UINT dpi : {96U, 144U})
+        for (UINT dpi : {96U, 120U, 144U, 192U})
         {
             int barWidth = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
             Check(barWidth > 0, "DPI-specific scrollbar width");
@@ -72,7 +83,7 @@ namespace
                 int row = MulDiv(logicalRow, dpi, 96);
                 int footer = MulDiv(52, dpi, 96);
                 int nonClient = MulDiv(31, dpi, 96);
-                for (int count : {1, 2, 4, 6, 10})
+                for (int count : {1, 2, 3, 4, 6, 10})
                 {
                     int desired = count * row + footer;
                     int height = std::min(desired, 1040 - 20 - nonClient);
@@ -217,9 +228,104 @@ namespace
             Check(ink > 0 && escaped == 0,
                   "Glass row rasterization cannot escape viewport or cover footer/scrollbar");
         }
+        // A partially visible Glass header must not replace the host's clip.
+        // Supply a structured DirectUI fragment so the accent run is drawn.
+        StrToID_Original = [](PCWSTR name) -> ATOM { return !lstrcmpW(name, L"eltFirstLocation"); };
+        Element_FindDescendent_Original = [](DirectUI::Element *, unsigned short)
+        { return reinterpret_cast<DirectUI::Element *>(&g_circles); };
+        Element_GetContentString_Optional = [](DirectUI::Element *, DirectUI::Value **) -> PCWSTR
+        { return L"Visible structured location"; };
+        Value_Release_Original = [](DirectUI::Value *) {};
+        int headerEnd = ScaleForDpi(190, viewport.dpi);
+        RECT headerClip{ScaleForDpi(156, viewport.dpi), 0, headerEnd, ScaleForDpi(26, viewport.dpi)};
+        std::fill_n(bits, client.right * client.bottom, untouched);
+        g_glassTransparentInfoPanelPaint = true;
+        DrawInfoPanelFrame(g_circles.front().infoWindow, dc, {0, 0, viewport.bounds.right, viewport.rowHeight},
+                           &headerClip);
+        g_glassTransparentInfoPanelPaint = false;
+        StrToID_Original = NoElement;
+        Element_FindDescendent_Original = nullptr;
+        Element_GetContentString_Optional = nullptr;
+        Value_Release_Original = nullptr;
+        GdiFlush();
+        int headerInk = 0, outsideClip = 0;
+        for (int y = 0; y < client.bottom; ++y)
+            for (int x = 0; x < client.right; ++x)
+                if (bits[y * client.right + x] != untouched)
+                {
+                    ++headerInk;
+                    if (!PtInRect(&headerClip, {x, y}))
+                        ++outsideClip;
+                }
+        Check(headerInk && !outsideClip, "structured header preserves the Glass viewport clip");
         SelectObject(dc, previous);
         DeleteObject(bitmap);
         DeleteDC(dc);
+    }
+
+    void CheckHeaderFitting()
+    {
+        auto units = [](std::wstring const &text, bool)
+        {
+            return static_cast<float>(text.size());
+        };
+        auto fit = [&](std::wstring name, int limit)
+        {
+            HeaderFragment part{name, true, 0, units(name, true)};
+            if (!FitLocation(part, static_cast<float>(limit), units))
+                return std::wstring{};
+            Check(units(name, true) == part.width && part.width <= limit,
+                  "measured link matches the text to be drawn");
+            return name;
+        };
+        // Retain steveji2021's PR #10 cases and exercise adjacent clusters.
+        Check(fit(L"home", 4) == L"home", "short location unchanged");
+        Check(fit(L"abcdef", 3) == L"a\u2026f", "middle ellipsis preserves both ends");
+        Check(fit(L"abcdef", 0).empty(), "no link fits a zero budget");
+        Check(fit(L"\\\\NAS\\folder\\home", 9) == L"\\\\NA\u2026home", "UNC endpoints");
+        Check(fit(L"\U0001F600abc\U0001F600", 2) == L"\u2026", "whole surrogates only");
+        Check(fit(L"\U0001F600abc\U0001F600", 5) == L"\U0001F600\u2026\U0001F600",
+              "supplementary characters at both ends");
+        Check(fit(L"e\u0301abcA\u030A", 5) == L"e\u0301\u2026A\u030A",
+              "accent marks stay with their base characters");
+        Check(fit(L"\U0001F469\u200D\U0001F4BBabc\u2708\uFE0F", 8) ==
+              L"\U0001F469\u200D\U0001F4BB\u2026\u2708\uFE0F",
+              "joined emoji and variation selectors stay intact");
+        Check(fit(L"\U0001F44D\U0001F3FDabc", 4) == L"\u2026",
+              "skin tone modifier stays with emoji");
+        Check(fit(L"\U0001F1EB\U0001F1F7abc", 4) == L"\u2026",
+              "a regional indicator flag pair stays intact");
+
+        for (UINT dpi : {96U, 120U, 144U, 192U})
+        {
+            int left = ScaleForDpi(156, dpi), right = ScaleForDpi(546, dpi);
+            RECT pause{ScaleForDpi(478, dpi), 0, ScaleForDpi(510, dpi), 32};
+            Check(HeaderTextWidth(left, right, pause, dpi) ==
+                      pause.left - ScaleForDpi(4, dpi) - left,
+                  "header stops before the visible pause control");
+            g_settings.hideSmallControlButtons = true;
+            Check(HeaderTextWidth(left, right, {}, dpi) == right - left,
+                  "hidden controls return the full header width");
+            g_settings.hideSmallControlButtons = false;
+        }
+
+        std::wstring start = L"  De ", first = L"Maison", middle = L" vers ",
+                     second = L"Destination", end = L".";
+        HeaderFragment parts[] = {{start, false}, {first, true}, {middle, false},
+                                  {second, true}, {end, false}};
+        Check(FitHeaderFragments(parts, 20, units) &&
+              start == L"De" && middle == L"vers" && end == L"." && parts[4].gap == 0 &&
+              first == L"Ma\u2026on" && second == L"De\u2026on",
+              "budget includes localized words, spaces and punctuation");
+        first = L"AA";
+        second = L"Destination";
+        Check(FitHeaderFragments(parts, 20, units) && first == L"AA" &&
+              second == L"Dest\u2026ion", "short source yields space to destination");
+        second.clear();
+        first = L"Destination";
+        Check(FitHeaderFragments(parts, 20, units) && first == L"Destination",
+              "single location uses all available room");
+        Check(!FitHeaderFragments(parts, 9, units), "no room for a link uses sentence fallback");
     }
 
     void CheckHost(bool glass, unsigned identityBase)
@@ -361,6 +467,7 @@ namespace
               "removing a leading transfer preserves surviving row order");
         CheckRows(host, glass);
 
+        const int beforeShrink = ReadHostScrollState(host).offset;
         while (GetRegisteredTileCountForHost(host) > 2)
         {
             auto *tile = g_circles.front().tile;
@@ -368,6 +475,29 @@ namespace
             DestroyProgressCircle(tile);
         }
         PositionProgressCirclesForHost(host, L"test-shrink");
+        // Two expanded rows can still exceed the available work area. Check
+        // the capped host before giving this off-screen fixture enough room.
+        Check(GetWindowRect(host, &current) && GetClientRect(host, &client),
+              "measure two-row host");
+        const UINT dpi = GetDpiForWindow(host);
+        const int fitHeight = 2 * ScaleForDpi(kExpandedRegularTileHeight, dpi) +
+                              ScaleForDpi(kDisplayModeFooterReserveHeight, dpi);
+        const int overflow = fitHeight - client.bottom;
+        if (overflow > 0)
+        {
+            Check(current.bottom == monitor.rcWork.bottom &&
+                  ReadHostScrollState(host).offset == std::min(beforeShrink, overflow) &&
+                  IsWindowVisible(ReadHostScrollState(host).scrollBar),
+                  "work-area cap preserves scrolling and clamps the offset");
+            CheckRows(host, glass);
+            Check(SetWindowPos(host, nullptr, 0, 0, current.right - current.left,
+                               current.bottom - current.top + overflow,
+                               SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
+                  "fit both expanded rows in the isolated host");
+            PositionProgressCirclesForHost(host, L"test-shrink-fit");
+        }
+        Check(GetClientRect(host, &client) && client.bottom == fitHeight,
+              "two-row fixture fits the full scaled content");
         Check(ReadHostScrollState(host).offset == 0, "shrinking content resets offset");
         Check(!IsWindowVisible(ReadHostScrollState(host).scrollBar), "fitting content hides scrollbar");
 
@@ -474,7 +604,7 @@ namespace
         ThemePalette theme{};
         theme.accent = RGB(255, 0, 0);
 
-        for (UINT dpi : {96U, 144U})
+        for (UINT dpi : {96U, 120U, 144U, 192U})
         {
             auto bounds = GetEmbeddedCircleBounds(dpi);
             float scale = dpi / 96.0f;
@@ -488,7 +618,7 @@ namespace
             auto render = [&](InnerCircleBorderStyle style, float angle)
             {
                 border.style = style;
-                Gdiplus::Bitmap canvas(260, 220, PixelFormat32bppARGB);
+                Gdiplus::Bitmap canvas(ScaleForDpi(260, dpi), ScaleForDpi(220, dpi), PixelFormat32bppARGB);
                 {
                     Gdiplus::Graphics graphics(&canvas);
                     graphics.Clear(Gdiplus::Color::Transparent);
@@ -541,14 +671,36 @@ namespace
 
         HWND host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"",
             WS_OVERLAPPEDWINDOW, GetSystemMetrics(SM_XVIRTUALSCREEN) +
-                GetSystemMetrics(SM_CXVIRTUALSCREEN) + 2000, 20, 570, 380,
+                GetSystemMetrics(SM_CXVIRTUALSCREEN) + 2000, 20, 570, 340,
             nullptr, nullptr, g_circleClassInstance, nullptr);
         Check(host != nullptr, "create isolated border animation host");
-        ShowWindow(host, SW_SHOWNOACTIVATE);
         g_settings.customizationEnabled = true;
         g_settings.preset = glass ? L"glass" : L"blueDark";
+        UINT dpi = AnimationWindowDpi(host);
+        RECT ring = GetEmbeddedCirclePaintBounds(dpi);
+        RECT outer{}, client{};
+        Check(dpi && GetWindowRect(host, &outer) && GetClientRect(host, &client),
+              "measure animation host chrome");
+        // Show the first row and half of the second ring. At the bottom,
+        // the tail of row one must still be visible, but its ring must not.
+        int row = ScaleForDpi(kExpandedRegularTileHeight, dpi);
+        int viewportHeight = row + (ring.top + ring.bottom) / 2;
+        int height = viewportHeight + ScaleForDpi(kDisplayModeFooterReserveHeight, dpi) + 1;
+        Check(SetWindowPos(host, nullptr, 0, 0,
+                  ScaleForDpi(570, dpi) + outer.right - outer.left - client.right,
+                  height + outer.bottom - outer.top - client.bottom,
+                  SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER), "scale animation client");
+        ShowWindow(host, SW_SHOWNOACTIVATE);
         AddRow(host, 2000);
         AddRow(host, 2001);
+        TransferViewport mapped{};
+        Check(GetTransferViewport(host, &mapped) && mapped.dpi == dpi &&
+              mapped.rowHeight == row && mapped.bounds.bottom == viewportHeight &&
+              row + ring.top < mapped.bounds.bottom && row + ring.bottom > mapped.bounds.bottom,
+              "second ring intersects the top viewport before starting either clock");
+        std::printf("Animation %s DPI %u (%s): viewport=%ld second ring=[%ld,%ld)\n",
+                    glass ? "Glass" : "opaque", dpi, animationTestDpi ? "injected" : "actual",
+                    mapped.bounds.bottom, row + ring.top, row + ring.bottom);
         auto &first = g_circles[0];
         auto &second = g_circles[1];
         auto &border = g_settings.innerCircleBorder;
@@ -565,8 +717,6 @@ namespace
         PositionProgressCirclesForHost(host, L"test-animated-border");
         Check(first.innerCircleAnimation.running && second.innerCircleAnimation.running,
               "visible concurrent rows have independent clocks");
-        UINT dpi = GetDpiForWindow(host);
-        RECT ring = GetEmbeddedCirclePaintBounds(dpi);
         Check(EqualRect(&ring, &first.innerCircleAnimation.visibleBounds) &&
               IsEmbeddedCircleOnlyPaint(ring, dpi),
               "rotation uses the target circle rectangle and the circle-only paint path");
@@ -586,6 +736,9 @@ namespace
         Check(viewport.scrollBar &&
               RouteTransferScrollMessage(host, WM_VSCROLL, SB_BOTTOM,
                   reinterpret_cast<LPARAM>(viewport.scrollBar)), "scroll the ring out of view");
+        Check(GetTransferViewport(host, &mapped) && mapped.offset >= ring.bottom &&
+              mapped.offset < row && row + ring.bottom - mapped.offset <= mapped.bounds.bottom,
+              "bottom viewport clips only the first ring, leaving its row partially visible");
         Check(!first.innerCircleAnimation.running && second.innerCircleAnimation.running,
               "a fully clipped ring suspends even when its row remains partially visible");
         RouteTransferScrollMessage(host, WM_VSCROLL, SB_TOP,
@@ -816,14 +969,20 @@ int main()
     Check(InitializeProgressCircleUi(), "initialize custom window classes");
     OperationTileElement_GetProgressHWND_Original = NoProgressWindow;
     StrToID_Original = NoElement;
+    CheckHeaderFitting();
     CheckGeometry();
     CheckHost(false, 100);
     CheckHost(true, 200);
     CheckIndependentHostsAndCompletion();
     CheckNativeGeometryRewrite();
     CheckInnerBorderRendering();
-    CheckInnerBorderAnimation(false);
-    CheckInnerBorderAnimation(true);
+    for (UINT dpi : {0U, 96U, 120U, 144U, 192U})
+    {
+        animationTestDpi = dpi;
+        CheckInnerBorderAnimation(false);
+        CheckInnerBorderAnimation(true);
+    }
+    animationTestDpi = 0;
     ShutdownProgressCircleUi();
     ShutdownDwmApi();
     ShutdownCommonControlsSubclassApi();
