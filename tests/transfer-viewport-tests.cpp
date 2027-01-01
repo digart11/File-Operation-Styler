@@ -28,6 +28,75 @@ namespace
         }
     }
 
+    void CheckAdaptiveMicaPalette()
+    {
+        auto saved = g_settings;
+        g_settings = ModSettings{};
+        g_settings.customizationEnabled = true;
+        g_settings.applyNativeColors = true;
+        g_settings.preset = L"glass";
+        g_settings.glassEffect = L"mica";
+        g_settings.theme = MakePresetTheme(L"glass");
+        const auto classic = g_settings.theme;
+        Check(!UsesAdaptiveMicaPalette() && !NeedsPaletteRefresh(),
+              "classic Mica remains the default");
+        Check(BuildDrawingTheme().background == classic.background &&
+              HeaderAndFooterSecondaryText(classic) == RGB(184, 202, 218),
+              "classic Glass preserves prior rendering colors");
+
+        g_settings.adaptiveMicaPalette = true;
+        Check(UsesAdaptiveMicaPalette() && NeedsPaletteRefresh(),
+              "adaptive Mica queues palette refresh without accent tracking");
+        for (auto effect : {L"mica", L"micaAlt"})
+        {
+            g_settings.glassEffect = effect;
+            Check(UsesAdaptiveMicaPalette(), "Mica and Mica Alt use adaptive colors");
+            for (auto preset : {L"light", L"graphite"})
+            {
+                const auto system = MakePresetTheme(preset);
+                auto result = ApplyAdaptiveMicaPalette(classic, system);
+                Check(result.background == system.background &&
+                      result.graphSurface == system.graphSurface &&
+                      result.primaryText == system.primaryText &&
+                      result.secondaryText == system.secondaryText &&
+                      result.actionText == system.primaryText &&
+                      result.actionSurface == system.actionSurface &&
+                      result.inactive == system.inactive &&
+                      result.graphGrid == system.graphGrid &&
+                      result.actionBorder == system.actionBorder,
+                      "adaptive Mica maps system surface, text and track colors");
+                Check(result.accent == classic.accent && result.graphLine == classic.graphLine &&
+                      result.graphFill == classic.graphFill &&
+                      HeaderAndFooterSecondaryText(result) == system.secondaryText,
+                      "adaptive text is not forced blue and accent stays independent");
+                g_settings.overrideBackground = g_settings.overridePrimary =
+                    g_settings.overrideSecondary = g_settings.overrideInactive = true;
+                result = ApplyAdaptiveMicaPalette(classic, system);
+                Check(result.background == classic.background &&
+                      result.graphSurface == classic.graphSurface &&
+                      result.primaryText == classic.primaryText &&
+                      result.actionText == classic.actionText &&
+                      result.secondaryText == classic.secondaryText &&
+                      result.inactive == classic.inactive &&
+                      result.graphGrid == classic.graphGrid &&
+                      result.actionBorder == classic.actionBorder,
+                      "manual color overrides remain authoritative");
+                g_settings.overrideBackground = g_settings.overridePrimary =
+                    g_settings.overrideSecondary = g_settings.overrideInactive = false;
+            }
+        }
+        for (auto effect : {L"acrylic", L"blur"})
+        {
+            g_settings.glassEffect = effect;
+            Check(!UsesAdaptiveMicaPalette() && BuildDrawingTheme().background == classic.background,
+                  "adaptive Mica does not change Acrylic or Custom Blur");
+        }
+        g_settings.glassEffect = L"mica";
+        g_settings.customizationEnabled = false;
+        Check(!UsesAdaptiveMicaPalette(), "customization off does not enable adaptive Mica");
+        g_settings = saved;
+    }
+
     HWND __cdecl NoProgressWindow(OperationTileElement *) { return nullptr; }
     ATOM WINAPI NoElement(PCWSTR) { return 0; }
     bool exerciseResizeReentry = false;
@@ -964,6 +1033,7 @@ namespace
 
 int main()
 {
+    CheckAdaptiveMicaPalette();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Check(InitializeCommonControlsSubclassApi(), "initialize v6 subclass API");
     Check(InitializeProgressCircleUi(), "initialize custom window classes");
