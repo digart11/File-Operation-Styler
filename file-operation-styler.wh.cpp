@@ -57,6 +57,8 @@ Under **Customization**, enable **Follow Windows accent color** to match Windows
 
 For **Frosted Glass**, choose Windows Acrylic, Custom Blur, Mica or Mica Alt. The Mica options are previews and require Windows backdrop support.
 
+For Mica and Mica Alt, **Mica color palette** can retain the Classic Glass colors or use Windows Adaptive colors that follow the system app theme. Manual color overrides and Windows accent synchronization remain independent.
+
 ![File Operation Styler themes](https://raw.githubusercontent.com/digart11/File-Operation-Styler/master/images/file-operation-styler-themes-1.2.png)
 
 ## Compatibility
@@ -121,6 +123,14 @@ Acknowledgments — [Rooock-roll](https://github.com/Rooock-roll) · Windows 11 
     - mica: Mica (preview)
     - micaAlt: Mica Alt (preview)
     #! $showIf: {preset: glass}
+
+  - micaPalette: classic
+    $name: Mica color palette
+    $description: Keep the original Glass colors or adapt the Mica appearance to the Windows app theme. Manual colors and Follow Windows accent color remain independent.
+    $options:
+    - classic: Classic Glass
+    - adaptive: Windows Adaptive
+    #! $showIf: {preset: glass, glassEffect: [mica, micaAlt]}
 
   - glassTint: "#000000"
     $name: Blur tint
@@ -1191,7 +1201,11 @@ namespace
     {
         bool customizationEnabled = false;
         bool followAccent = false;
+        bool adaptiveMicaPalette = false;
+        bool overrideBackground = false;
+        bool overridePrimary = false;
         bool overrideSecondary = false;
+        bool overrideInactive = false;
         bool hideSmallControlButtons = false;
         bool hideTitleBarPercentage = false;
         std::wstring preset = L"blueDark";
@@ -1227,6 +1241,11 @@ namespace
     {
         return IsGlassTheme() &&
                (g_settings.glassEffect == L"mica" || g_settings.glassEffect == L"micaAlt");
+    }
+
+    bool UsesAdaptiveMicaPalette()
+    {
+        return IsMicaStyle() && g_settings.adaptiveMicaPalette;
     }
 
     bool UseGlassFooter()
@@ -1539,54 +1558,92 @@ namespace
         return RGB(color.R, color.G, color.B);
     }
 
+    // Only the non-overridden Mica colors follow the system. Accent stays
+    // independent, so neither Windows Adaptive nor a theme change can replace
+    // an explicitly chosen accent color.
+    ThemePalette ApplyAdaptiveMicaPalette(ThemePalette theme, ThemePalette const &system)
+    {
+        if (!g_settings.overrideBackground)
+        {
+            theme.background = system.background;
+            theme.graphSurface = system.graphSurface;
+        }
+        if (!g_settings.overridePrimary)
+            theme.primaryText = theme.actionText = system.primaryText;
+        if (!g_settings.overrideSecondary)
+            theme.secondaryText = system.secondaryText;
+        if (!g_settings.overrideInactive)
+        {
+            theme.inactive = system.inactive;
+            theme.graphGrid = system.graphGrid;
+            theme.actionBorder = system.actionBorder;
+        }
+        theme.actionSurface = system.actionSurface;
+        return theme;
+    }
+
+    ThemePalette BuildDrawingTheme()
+    {
+        auto theme = g_settings.applyNativeColors ? g_settings.theme : MakeSystemTheme();
+        if (UsesAdaptiveMicaPalette())
+            theme = ApplyAdaptiveMicaPalette(theme, MakeSystemTheme());
+        return theme;
+    }
+
+    bool NeedsPaletteRefresh()
+    {
+        return g_settings.followAccent || UsesAdaptiveMicaPalette();
+    }
+
     // Every custom surface paints on its owning host's UI thread. A burst
     // of color messages needs one palette read per thread, never per row.
-    thread_local ThemePalette g_accentTheme{};
-    thread_local bool g_accentReady = false;
-    thread_local bool g_accentDirty = false;
-    UINT g_refreshAccentMessage = 0;
+    thread_local ThemePalette g_paletteTheme{};
+    thread_local bool g_paletteReady = false;
+    thread_local bool g_paletteDirty = false;
+    UINT g_refreshPaletteMessage = 0;
 
-    constexpr wchar_t kAccentPending[] = L"FileOperationStyler.AccentPending";
+    constexpr wchar_t kPalettePending[] = L"FileOperationStyler.AccentPending";
 
-    void ScheduleWindowsAccentRefresh(HWND hostWindow)
+    void ScheduleWindowsPaletteRefresh(HWND hostWindow)
     {
-        if (!g_settings.followAccent || !g_refreshAccentMessage)
+        if (!NeedsPaletteRefresh() || !g_refreshPaletteMessage)
             return;
 
         // Several broadcasts can describe a single change. Cache the palette
         // per UI thread, but queue just one repaint for each affected host.
-        g_accentDirty = true;
-        if (GetPropW(hostWindow, kAccentPending))
+        g_paletteDirty = true;
+        if (GetPropW(hostWindow, kPalettePending))
             return;
-        SetPropW(hostWindow, kAccentPending, reinterpret_cast<HANDLE>(1));
-        if (!PostMessageW(hostWindow, g_refreshAccentMessage, 0, 0))
-            RemovePropW(hostWindow, kAccentPending);
+        SetPropW(hostWindow, kPalettePending, reinterpret_cast<HANDLE>(1));
+        if (!PostMessageW(hostWindow, g_refreshPaletteMessage, 0, 0))
+            RemovePropW(hostWindow, kPalettePending);
     }
 
-    void RefreshWindowsAccent()
+    void RefreshWindowsPalette()
     {
-        if (!g_settings.followAccent)
+        if (!NeedsPaletteRefresh())
             return;
 
         // A nested WinRT message pump can already have refreshed a newer
         // notification by the time this read returns.
         static thread_local unsigned int generation = 0;
         unsigned int current = ++generation;
-        g_accentDirty = false;
-        auto theme = g_settings.applyNativeColors ? g_settings.theme : MakeSystemTheme();
-        theme.accent = theme.graphLine = theme.graphFill = ReadWindowsAccent();
+        g_paletteDirty = false;
+        auto theme = BuildDrawingTheme();
+        if (g_settings.followAccent)
+            theme.accent = theme.graphLine = theme.graphFill = ReadWindowsAccent();
         if (generation != current)
             return;
 
-        g_accentTheme = theme;
-        g_accentReady = true;
+        g_paletteTheme = theme;
+        g_paletteReady = true;
     }
 
     // Preserve Glass's brighter default here unless overridden, as
     // proposed by steveji2021 in #11.
     COLORREF HeaderAndFooterSecondaryText(ThemePalette const &theme)
     {
-        return IsGlassTheme() && !g_settings.overrideSecondary
+        return IsGlassTheme() && !UsesAdaptiveMicaPalette() && !g_settings.overrideSecondary
                    ? RGB(184, 202, 218)
                    : theme.secondaryText;
     }
@@ -1598,18 +1655,10 @@ namespace
         // GDI+/HWND presentation surfaces. We intentionally do not skin the
         // native DirectUI operation tree, so the same palette code is portable
         // across machines whose Explorer backing surfaces differ.
-        if (g_settings.followAccent && g_accentReady)
-            return g_accentTheme;
+        if (NeedsPaletteRefresh() && g_paletteReady)
+            return g_paletteTheme;
 
-        if (g_settings.applyNativeColors)
-        {
-            return g_settings.theme;
-        }
-
-        // Customization-off is system-derived, but never sampled from an
-        // undocumented DirectUI-owned pixel. This keeps one deterministic
-        // palette on machines whose native backing surfaces differ.
-        return MakeSystemTheme();
+        return BuildDrawingTheme();
     }
 
     bool ShouldApplyNativeColorOverrides()
@@ -1659,6 +1708,9 @@ namespace
         {
             g_settings.glassEffect = L"acrylic";
         }
+
+        g_settings.adaptiveMicaPalette =
+            GetStringSettingValue(L"customization.micaPalette") == L"adaptive";
 
         g_settings.glassTint = RGB(0, 0, 0);
 
@@ -1772,7 +1824,10 @@ namespace
 
         g_settings.followAccent = g_settings.customizationEnabled && !customAccent &&
                                   Wh_GetIntSetting(L"customization.followAccent") != 0;
+        g_settings.overrideBackground = customBackground;
+        g_settings.overridePrimary = customPrimary;
         g_settings.overrideSecondary = customSecondary;
+        g_settings.overrideInactive = customInactive;
         g_settings.applyNativeColors =
             g_settings.customizationEnabled &&
             (g_settings.preset != L"system" || anyColorOverride);
@@ -1942,6 +1997,8 @@ namespace
     constexpr int kDwmsbtTabbedWindow = 4;
     constexpr wchar_t kMicaPreviousBackdrop[] =
         L"Windhawk.FileOperationStyler.MicaPreviousBackdrop";
+    constexpr wchar_t kAdaptiveMicaChrome[] =
+        L"Windhawk.FileOperationStyler.AdaptiveMicaChrome";
 
     constexpr int kWcaAccentPolicy = 19;
     constexpr int kAccentStateDisabled = 0;
@@ -2471,13 +2528,33 @@ namespace
             return;
         }
 
-        BOOL darkMode = IsDarkColor(kBackgroundColor) ? TRUE : FALSE;
+        bool adaptive = UsesAdaptiveMicaPalette();
+        auto palette = adaptive ? GetDrawingTheme(hostWindow) : g_settings.theme;
+        BOOL darkMode = adaptive ? IsWindowsAppsDarkMode() : IsDarkColor(kBackgroundColor);
         // Suppress only Glass's native caption fill so DWM's Acrylic shows
         // through behind the native caption text and buttons.
         COLORREF captionColor =
             IsGlassTheme() ? kDwmColorNone : kBackgroundColor;
-        COLORREF textColor = kPrimaryTextColor;
-        COLORREF borderColor = kInactiveRingColor;
+        COLORREF textColor = palette.primaryText;
+        COLORREF borderColor = palette.inactive;
+
+        // DWM can send theme notifications while changing attributes. Remember
+        // the applied chrome per host so queued refreshes do not write it again.
+        if (adaptive)
+        {
+            ULONG_PTR value = 1 + (static_cast<ULONG_PTR>(textColor) |
+                (static_cast<ULONG_PTR>(borderColor) << 24) |
+                (static_cast<ULONG_PTR>(darkMode != FALSE) << 48));
+            HANDLE token = reinterpret_cast<HANDLE>(value);
+            if (GetPropW(hostWindow, kAdaptiveMicaChrome) == token)
+                return;
+            if (!SetPropW(hostWindow, kAdaptiveMicaChrome, token))
+            {
+                Wh_Log(L"Glass: unable to track adaptive Mica chrome hwnd=%p",
+                       reinterpret_cast<void *>(hostWindow));
+                return;
+            }
+        }
 
         setAttribute(
             hostWindow,
@@ -2516,6 +2593,7 @@ namespace
             return;
         }
 
+        RemovePropW(hostWindow, kAdaptiveMicaChrome);
         bool hadGlassEffect =
             RemovePropW(
                 hostWindow,
@@ -6766,7 +6844,8 @@ namespace
                 GetGValue(theme.actionSurface),
                 GetBValue(theme.actionSurface)));
             COLORREF buttonBorderColor =
-                IsGlassTheme() ? RGB(92, 121, 145) : theme.actionBorder;
+                IsGlassTheme() && !UsesAdaptiveMicaPalette()
+                    ? RGB(92, 121, 145) : theme.actionBorder;
             Gdiplus::Pen buttonBorder(Gdiplus::Color(
                                           255, GetRValue(buttonBorderColor),
                                           GetGValue(buttonBorderColor),
@@ -7217,7 +7296,8 @@ namespace
 
     void RemoveHostSubclassRecord(HWND hostWindow)
     {
-        RemovePropW(hostWindow, kAccentPending);
+        RemovePropW(hostWindow, kPalettePending);
+        RemovePropW(hostWindow, kAdaptiveMicaChrome);
         {
             std::lock_guard<std::mutex> lock(g_circleMutex);
             auto it = std::find(g_subclassedHosts.begin(),
@@ -8623,28 +8703,35 @@ namespace
             return TRUE;
         }
 
-        if (g_refreshAccentMessage && message == g_refreshAccentMessage)
+        if (g_refreshPaletteMessage && message == g_refreshPaletteMessage)
         {
             // A nested broadcast during the WinRT read needs its own refresh.
-            RemovePropW(window, kAccentPending);
+            RemovePropW(window, kPalettePending);
             // Query outside tile creation, native broadcasts and painting.
             // The queued message owns no pointers. Recheck the subclass
             // after WinRT in case of synchronous destruction or teardown.
             ScopedPresentationActivation activationGuard;
-            if (!g_unloading.load(std::memory_order_acquire) && g_accentDirty)
-                RefreshWindowsAccent();
+            if (!g_unloading.load(std::memory_order_acquire) && g_paletteDirty)
+                RefreshWindowsPalette();
             DWORD_PTR data = 0;
             if (!g_unloading.load(std::memory_order_acquire) && IsWindow(window) &&
                 GetWindowSubclass(window, OperationStatusWindowSubclassProc, subclassId, &data) &&
                 !IsHostInSpecialOperationState(window))
-                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            {
+                if (UsesAdaptiveMicaPalette())
+                    ApplyHostThemeColors(window);
+                if (!g_unloading.load(std::memory_order_acquire) && IsWindow(window) &&
+                    GetWindowSubclass(window, OperationStatusWindowSubclassProc, subclassId, &data) &&
+                    !IsHostInSpecialOperationState(window))
+                    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
             return 0;
         }
 
         if (message == WM_DWMCOLORIZATIONCOLORCHANGED || message == WM_THEMECHANGED ||
             message == WM_SYSCOLORCHANGE ||
-            (message == WM_SETTINGCHANGE && (!wParam || wParam == SPI_SETHIGHCONTRAST)))
-            ScheduleWindowsAccentRefresh(window);
+            (message == WM_SETTINGCHANGE && (UsesAdaptiveMicaPalette() || !wParam || wParam == SPI_SETHIGHCONTRAST)))
+            ScheduleWindowsPaletteRefresh(window);
 
         if (message == g_positionCirclesMessage)
         {
@@ -10179,7 +10266,7 @@ namespace
         }
 
         // An idle UI thread can miss color notifications between hosts.
-        ScheduleWindowsAccentRefresh(hostWindow);
+        ScheduleWindowsPaletteRefresh(hostWindow);
         wchar_t currentCaption[160]{};
         if (GetWindowTextW(hostWindow, currentCaption,
                            ARRAYSIZE(currentCaption)) > 0)
@@ -13205,12 +13292,12 @@ namespace
             return false;
         }
 
-        if (g_settings.followAccent)
+        if (NeedsPaletteRefresh())
         {
-            g_refreshAccentMessage = RegisterWindowMessageW(
+            g_refreshPaletteMessage = RegisterWindowMessageW(
                 L"Windhawk.FileOperationStyler.RefreshAccent.1.6.0");
-            if (!g_refreshAccentMessage)
-                Wh_Log(L"Accent notification unavailable, retaining preset colors");
+            if (!g_refreshPaletteMessage)
+                Wh_Log(L"Palette notification unavailable, using current colors");
         }
         return true;
     }
@@ -13262,7 +13349,7 @@ namespace
         g_removeHostSubclassMessage = 0;
         g_positionCirclesMessage = 0;
         g_logDisplayStateMessage = 0;
-        g_refreshAccentMessage = 0;
+        g_refreshPaletteMessage = 0;
         {
             std::lock_guard<std::mutex> lock(g_displayDiagnosticMutex);
             g_deferredDisplaySnapshots.clear();
@@ -14662,7 +14749,7 @@ namespace
                     return false;
                 s.styled = true;
             }
-            ScheduleWindowsAccentRefresh(s.host);
+            ScheduleWindowsPaletteRefresh(s.host);
             Wh_Log(L"WPD id=%llu styled hwnd=%p dpi=%u", s.token, s.host, dpi);
             return true;
         }
@@ -14846,7 +14933,7 @@ namespace
                 PCWSTR reason = dying ? L"nc-destroy" :
                                 g_unloading ? L"unload" : s->stopReason.load();
                 Restore(*s, reason, dying);
-                RemovePropW(window, kAccentPending);
+                RemovePropW(window, kPalettePending);
                 if (!dying && s->masked)
                     return FALSE;
                 if (RemoveWindowSubclass(window, HostProc, token) || dying)
@@ -14905,23 +14992,26 @@ namespace
                 else if (!s->changing)
                     Queue(s);
             }
-            if (g_refreshAccentMessage && msg == g_refreshAccentMessage)
-                RemovePropW(window, kAccentPending);
+            if (g_refreshPaletteMessage && msg == g_refreshPaletteMessage)
+                RemovePropW(window, kPalettePending);
             if (s->styled && !s->changing)
             {
-                if (g_refreshAccentMessage && msg == g_refreshAccentMessage)
+                if (g_refreshPaletteMessage && msg == g_refreshPaletteMessage)
                 {
                     ScopedPresentationActivation guard;
-                    if (!g_unloading && g_accentDirty)
-                        RefreshWindowsAccent();
-                    if (s->styled && s->attached)
+                    if (!g_unloading && g_paletteDirty)
+                        RefreshWindowsPalette();
+                    if (!g_unloading && s->styled && s->attached && IsWindow(window) &&
+                        UsesAdaptiveMicaPalette())
+                        ApplyHostThemeColors(window);
+                    if (!g_unloading && s->styled && s->attached && IsWindow(window))
                         InvalidateRect(window, nullptr, FALSE);
                     return 0;
                 }
                 if (msg == WM_DWMCOLORIZATIONCOLORCHANGED || msg == WM_THEMECHANGED ||
                     msg == WM_SYSCOLORCHANGE ||
-                    (msg == WM_SETTINGCHANGE && (!wp || wp == SPI_SETHIGHCONTRAST)))
-                    ScheduleWindowsAccentRefresh(window);
+                    (msg == WM_SETTINGCHANGE && (UsesAdaptiveMicaPalette() || !wp || wp == SPI_SETHIGHCONTRAST)))
+                    ScheduleWindowsPaletteRefresh(window);
                 if (msg == WM_ERASEBKGND)
                     return TRUE;
                 if (msg == WM_PAINT)
